@@ -214,7 +214,10 @@ describe("the panel's video requests", () => {
     writeFileSync(join(dir, "a.mp4"), Buffer.alloc(1000, 7));
     // In a process of its own: what is being tested is that the process survives.
     const code = `const { startServer } = await import(${JSON.stringify(new URL("../dist/server.js", import.meta.url).href)}); console.log(await startServer({}));`;
-    const server = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "inherit"] });
+    const server = spawn(process.execPath, ["--input-type=module", "-e", code], {
+      stdio: ["ignore", "pipe", "inherit"],
+      env: { ...process.env, FLOW_MCP_STUDIO: "1" },
+    });
     after(() => server.kill());
     const [role] = await once(server.stdout, "data");
     assert.equal(String(role).trim(), "owner");

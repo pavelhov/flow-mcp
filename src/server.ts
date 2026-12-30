@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import { createReadStream, createWriteStream, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { chmodSync, createReadStream, createWriteStream, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { basename, extname, join, resolve, sep } from "node:path";
@@ -11,6 +11,7 @@ import { OUTPUT_ROOT, shapes, type Core } from "./core.js";
 
 export const PORT = Number(process.env.FLOW_MCP_PORT ?? 8787);
 export const TOKEN_FILE = join(HOME_DIR, "token");
+const STUDIO_ENABLED = process.env.FLOW_MCP_STUDIO === "1";
 const UPLOAD_DIR = join(HOME_DIR, "uploads");
 const STUDIO_HTML = fileURLToPath(new URL("../studio/index.html", import.meta.url));
 const MAX_UPLOAD = 1024 * 1024 * 1024; // what Flow itself takes for a video
@@ -88,10 +89,21 @@ function sendMedia(req: IncomingMessage, res: ServerResponse, file: string) {
 
 export type ServerRole = "owner" | "client" | "none";
 
-// Serves the Studio panel and a JSON API on localhost. Returns "client" when another flow-mcp process already
-// owns the port (that process owns the Flow tab and the queue), "none" when the port is taken by something else.
+function validToken(given: unknown, expected: string): boolean {
+  if (typeof given !== "string" || given.length !== expected.length) return false;
+  return timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+}
+
+function ensurePrivateDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") chmodSync(dir, 0o700);
+}
+
+// Serves local IPC (and optionally the Studio panel when FLOW_MCP_STUDIO=1) on localhost. Returns "client" when another
+// flow-mcp process already owns the port (that process owns the Flow tab and the queue), "none" when taken by something else.
 export async function startServer(core: Core): Promise<ServerRole> {
-  mkdirSync(UPLOAD_DIR, { recursive: true });
+  ensurePrivateDir(HOME_DIR);
+  ensurePrivateDir(UPLOAD_DIR);
   const token = randomBytes(24).toString("hex");
   const allowedHosts = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
 
@@ -103,17 +115,24 @@ export async function startServer(core: Core): Promise<ServerRole> {
 
       if (req.method === "GET" && url.pathname === "/api/health") return json(res, 200, { name: "flow-mcp" });
       if (url.pathname === "/favicon.ico") return void res.writeHead(204).end();
+
+      // Token is required for all routes beyond /api/health (never serve __FLOW_TOKEN__ unauthenticated).
+      const given = req.headers["x-flow-token"] ?? (STUDIO_ENABLED ? url.searchParams.get("token") : undefined);
+      if (!validToken(given, token)) return json(res, 401, { error: "Missing or wrong token." });
+
       if (req.method === "GET" && url.pathname === "/") {
+        if (!STUDIO_ENABLED) return json(res, 404, { error: "Studio panel disabled (set FLOW_MCP_STUDIO=1 to enable)." });
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
         return res.end(readFileSync(STUDIO_HTML, "utf8").replace("__FLOW_TOKEN__", token));
       }
 
-      const given = req.headers["x-flow-token"] ?? url.searchParams.get("token");
-      if (given !== token) return json(res, 401, { error: "Missing or wrong token." });
-
-      if (req.method === "GET" && url.pathname === "/media") return sendMedia(req, res, url.searchParams.get("path") ?? "");
+      if (req.method === "GET" && url.pathname === "/media") {
+        if (!STUDIO_ENABLED) return json(res, 404, { error: "Not found." });
+        return sendMedia(req, res, url.searchParams.get("path") ?? "");
+      }
 
       if (req.method === "POST" && url.pathname === "/api/upload") {
+        if (!STUDIO_ENABLED) return json(res, 404, { error: "Not found." });
         const name = basename(url.searchParams.get("name") ?? "upload").replace(/[^\w.-]+/g, "_");
         const path = join(UPLOAD_DIR, `${randomBytes(4).toString("hex")}-${name}`);
         await saveBody(req, path, MAX_UPLOAD);
@@ -140,7 +159,7 @@ export async function startServer(core: Core): Promise<ServerRole> {
     server.listen(PORT, "127.0.0.1", () => ok(true));
   });
   if (listening) {
-    mkdirSync(HOME_DIR, { recursive: true });
+    ensurePrivateDir(HOME_DIR);
     writeFileSync(TOKEN_FILE, token, { mode: 0o600 });
     return "owner";
   }

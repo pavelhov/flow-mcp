@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
@@ -49,9 +49,15 @@ export function chromeExecutable(): string {
   return chromePath;
 }
 
+function ensurePrivateDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") chmodSync(dir, 0o700);
+}
+
 async function launchChrome(): Promise<void> {
   const chromePath = chromeExecutable();
-  mkdirSync(PROFILE_DIR, { recursive: true });
+  ensurePrivateDir(HOME_DIR);
+  ensurePrivateDir(PROFILE_DIR);
   const child = spawn(
     chromePath,
     [
@@ -69,6 +75,23 @@ async function launchChrome(): Promise<void> {
     await new Promise((r) => setTimeout(r, 500));
   }
   throw new Error(`Chrome started but CDP port ${CDP_PORT} never came up.`);
+}
+
+export async function closeBrowser(): Promise<boolean> {
+  if (!(await cdpUp())) {
+    browser = null;
+    return false;
+  }
+  const b = browser?.isConnected() ? browser : await chromium.connectOverCDP(CDP_URL).catch(() => null);
+  try {
+    if (b) {
+      const cdp = await b.newBrowserCDPSession();
+      await cdp.send("Browser.close").catch(() => undefined);
+    }
+  } finally {
+    browser = null;
+  }
+  return true;
 }
 
 export async function getBrowser(): Promise<Browser> {

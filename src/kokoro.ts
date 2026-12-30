@@ -68,6 +68,9 @@ function npmCli(): string {
 
 async function installEngine(): Promise<void> {
   if (engineReady()) return;
+  if (process.env.FLOW_MCP_ALLOW_RUNTIME_INSTALL !== "1") {
+    throw new Error("Runtime npm install of Kokoro engine is disabled in this hardened fork. Set FLOW_MCP_ALLOW_RUNTIME_INSTALL=1 to opt in.");
+  }
   // Installed in a folder of its own and moved into place at the end, so a failed or interrupted install never looks
   // finished, and two processes installing at once (the panel and an assistant) cannot mix their files.
   const work = `${ENGINE}.part-${process.pid}`;
